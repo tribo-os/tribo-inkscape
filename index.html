@@ -8,6 +8,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <!-- No-op until loaded dynamically (could make configurable) -->
   <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="http://127.0.0.1:8000/paje-ui/css/tokens.css">
   <!-- STYLESHEETS (others loaded dynamically) -->
   <style id="styleoverrides" media="screen"></style>
   <link href="./svgedit.css" rel="stylesheet" media="all">
@@ -48,7 +49,9 @@
     <div class="tribo-ink-box" role="dialog" aria-modal="true">
       <div class="tribo-ink-head">
         <span id="triboInkTitle">Salvar no Workspace</span>
-        <button type="button" id="triboInkClose" style="border:0;background:transparent;color:#94a3b8;cursor:pointer;font-size:16px;">✕</button>
+        <button type="button" id="triboInkClose" aria-label="Fechar" style="border:0;background:transparent;color:#94a3b8;cursor:pointer;display:grid;place-items:center;padding:4px;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
       </div>
       <div id="triboInkCrumbs" class="tribo-ink-crumbs"></div>
       <div id="triboInkList" class="tribo-ink-list"></div>
@@ -92,10 +95,12 @@
       const rows = r.ok ? await r.json() : [];
       const dirs = (Array.isArray(rows) ? rows : []).filter(x => x.type === 'dir').sort((a, b) => a.name.localeCompare(b.name));
       listEl.innerHTML = dirs.length ? '' : '<div style="padding:12px;color:#94a3b8;font-size:12px;">Nenhuma subpasta aqui. Clique em Salvar para gravar nesta pasta.</div>';
+      const FOLDER_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#eab308" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
       for (const d of dirs) {
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'tribo-ink-row';
-        b.textContent = `📁 ${d.name}`;
+        b.innerHTML = `${FOLDER_SVG}<span></span>`;
+        b.querySelector('span').textContent = d.name;
         b.onclick = () => loadFolder(d.path);
         listEl.appendChild(b);
       }
@@ -247,6 +252,61 @@
     userExtensions: []
   })
   svgEditor.init()
+
+  // Estiliza os diálogos em Shadow DOM do SVG-Edit (ex.: Editar -> Preferências) com os tokens do Tribo OS
+  const SHADOW_THEME_CSS = `
+    :host, * { font-family: var(--paje-font-sans, Inter, system-ui, sans-serif) !important; box-sizing: border-box; }
+    #dialog_container, .overlay { background: rgba(5, 8, 15, .72) !important; backdrop-filter: blur(6px); }
+    #dialog_content, .dialog_content, elix-dialog::part(frame) {
+      background: var(--paje-color-surface, #141923) !important;
+      color: var(--paje-color-text, #f0f6fc) !important;
+      border: 1px solid var(--paje-color-border, rgba(255,255,255,.16)) !important;
+      border-radius: 14px !important;
+      padding: 16px !important;
+      box-shadow: 0 24px 64px rgba(0,0,0,.6) !important;
+    }
+    fieldset {
+      border: 1px solid var(--paje-color-border, rgba(255,255,255,.14)) !important;
+      border-radius: 10px !important;
+      background: var(--paje-color-surface-alt, #181d29) !important;
+      padding: 12px 14px !important;
+      margin: 0 0 12px 0 !important;
+    }
+    legend { color: var(--paje-color-primary, #e67e22) !important; font-weight: 700 !important; font-size: 12px !important; padding: 0 6px !important; }
+    label { color: var(--paje-color-text, #f0f6fc) !important; font-size: 12.5px !important; display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+    input[type="text"], input[type="number"], select {
+      background: var(--paje-color-bg, #0d1117) !important;
+      color: var(--paje-color-text, #f0f6fc) !important;
+      border: 1px solid var(--paje-color-border, rgba(255,255,255,.16)) !important;
+      border-radius: 8px !important;
+      padding: 5px 8px !important;
+      font-size: 12.5px !important;
+    }
+    button {
+      background: var(--paje-color-surface-alt, #1f2937) !important;
+      color: var(--paje-color-text, #f0f6fc) !important;
+      border: 1px solid var(--paje-color-border, rgba(255,255,255,.16)) !important;
+      border-radius: 8px !important;
+      padding: 6px 14px !important;
+      cursor: pointer !important;
+      font-weight: 600 !important;
+      font-size: 12.5px !important;
+    }
+    button:hover { border-color: var(--paje-color-primary, #e67e22) !important; }
+  `;
+  function themeShadowDialogs() {
+    document.querySelectorAll('*').forEach((el) => {
+      if (!el.shadowRoot || el.shadowRoot.getElementById('tribo-shadow-theme')) return;
+      if (el.tagName.startsWith('SE-') || el.tagName.includes('DIALOG')) {
+        const st = document.createElement('style');
+        st.id = 'tribo-shadow-theme';
+        st.textContent = SHADOW_THEME_CSS;
+        el.shadowRoot.appendChild(st);
+      }
+    });
+  }
+  setTimeout(themeShadowDialogs, 700);
+  new MutationObserver(themeShadowDialogs).observe(document.body, { childList: true, subtree: true });
 
   // Conecta Salvar (SVG) e Exportar (PNG/JPEG/WebP) direto ao modal de Workspace do Saci
   setTimeout(() => {
