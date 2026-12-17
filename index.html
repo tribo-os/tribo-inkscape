@@ -135,7 +135,90 @@
     }
   };
 
-  // Bloqueia window.open (usado pelo SVG-Edit no Exportar) e redireciona para o modal de Workspace
+  function showNotice(msg) {
+    let el = document.getElementById('triboInkToast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'triboInkToast';
+      el.style.cssText = 'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:2147483001;padding:10px 16px;border-radius:10px;background:rgba(15,23,42,.95);color:#f8fafc;border:1px solid rgba(251,146,60,.55);box-shadow:0 12px 32px rgba(0,0,0,.5);font-size:13px;';
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.hidden = true; }, 5000);
+  }
+
+  function bytesToB64(bytes) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  // Intercepta showSaveFilePicker (usado pelo SVG-Edit 7.5 em Salvar / Salvar como)
+  window.showSaveFilePicker = async function (opts) {
+    const suggested = (opts && opts.suggestedName) || 'desenho.svg';
+    const chunks = [];
+    return {
+      name: suggested,
+      async createWritable() {
+        return {
+          async write(data) {
+            if (data instanceof Uint8Array) chunks.push(data);
+            else if (data instanceof ArrayBuffer) chunks.push(new Uint8Array(data));
+            else if (data && typeof data.arrayBuffer === 'function') chunks.push(new Uint8Array(await data.arrayBuffer()));
+            else if (typeof data === 'string') chunks.push(new TextEncoder().encode(data));
+          },
+          async close() {
+            const total = chunks.reduce((a, b) => a + b.byteLength, 0);
+            const merged = new Uint8Array(total);
+            let off = 0;
+            for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+            openWorkspaceSave(suggested, bytesToB64(merged), 'Salvar no Workspace');
+          }
+        };
+      }
+    };
+  };
+
+  // Intercepta downloads via Blob (<a download="...">)
+  const blobMap = new Map();
+  const origCreateObj = URL.createObjectURL.bind(URL);
+  URL.createObjectURL = function (obj) {
+    const u = origCreateObj(obj);
+    if (obj instanceof Blob) blobMap.set(u, obj);
+    return u;
+  };
+  const origAnchorClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    try {
+      if (this.hasAttribute('download') && this.href) {
+        const fname = this.getAttribute('download') || 'desenho.svg';
+        if (this.href.startsWith('blob:') && blobMap.has(this.href)) {
+          blobMap.get(this.href).arrayBuffer().then(buf => {
+            openWorkspaceSave(fname, bytesToB64(new Uint8Array(buf)), 'Salvar no Workspace');
+          });
+          return;
+        }
+        if (this.href.startsWith('data:')) {
+          const comma = this.href.indexOf(',');
+          if (comma > 0) {
+            const head = this.href.slice(0, comma);
+            const body = this.href.slice(comma + 1);
+            const b64 = head.includes(';base64') ? body : bytesToB64(new TextEncoder().encode(decodeURIComponent(body)));
+            openWorkspaceSave(fname, b64, 'Salvar no Workspace');
+            return;
+          }
+        }
+      }
+    } catch {}
+    return origAnchorClick.call(this);
+  };
+
+  // Bloqueia window.open (usado pelo SVG-Edit no Exportar) com mensagem clara ou salva se for data:image
   window.open = function (url) {
     if (typeof url === 'string' && url.startsWith('data:')) {
       const m = /^data:image\/([a-z0-9+.-]+);base64,(.+)$/i.exec(url);
@@ -145,6 +228,7 @@
         return null;
       }
     }
+    showNotice('Este tipo de exportação em janela separada não é permitido no Tribo OS.');
     return null;
   };
 
