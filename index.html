@@ -11,41 +11,177 @@
   <!-- STYLESHEETS (others loaded dynamically) -->
   <style id="styleoverrides" media="screen"></style>
   <link href="./svgedit.css" rel="stylesheet" media="all">
+  <style>
+    body, #container { font-family: var(--paje-font-sans, system-ui, -apple-system, "Segoe UI", sans-serif); }
+    .tribo-ink-modal {
+      position: fixed; inset: 0; z-index: 2147483000;
+      background: rgba(5, 8, 15, .74); backdrop-filter: blur(6px);
+      display: flex; align-items: center; justify-content: center; padding: 1rem;
+    }
+    .tribo-ink-modal[hidden] { display: none !important; }
+    .tribo-ink-box {
+      width: min(560px, 94vw); max-height: 82vh; overflow: hidden;
+      background: #141923; color: #f0f6fc; border: 1px solid rgba(255,255,255,.16);
+      border-radius: 14px; box-shadow: 0 24px 64px rgba(0,0,0,.6);
+      display: grid; grid-template-rows: auto auto 1fr auto;
+    }
+    .tribo-ink-head { display:flex; align-items:center; justify-content:space-between; padding:12px 16px; border-bottom:1px solid rgba(255,255,255,.1); font-weight:700; }
+    .tribo-ink-crumbs { display:flex; gap:6px; flex-wrap:wrap; padding:8px 16px; font-size:12px; color:#94a3b8; border-bottom:1px solid rgba(255,255,255,.08); }
+    .tribo-ink-crumbs button { border:0; background:transparent; color:inherit; cursor:pointer; padding:2px 6px; border-radius:6px; }
+    .tribo-ink-crumbs button:hover { background:rgba(255,255,255,.08); color:#fff; }
+    .tribo-ink-list { padding:10px 14px; overflow-y:auto; display:grid; gap:4px; align-content:start; min-height:200px; }
+    .tribo-ink-row { display:flex; align-items:center; gap:8px; width:100%; padding:7px 10px; border-radius:8px; border:0; background:transparent; color:#e2e8f0; cursor:pointer; text-align:left; font-size:13px; }
+    .tribo-ink-row:hover { background:rgba(255,255,255,.08); }
+    .tribo-ink-foot { display:flex; gap:8px; padding:12px 16px; border-top:1px solid rgba(255,255,255,.1); background:#181d29; }
+    .tribo-ink-foot input { flex:1; padding:7px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.16); background:#0d1117; color:#f0f6fc; font-size:13px; }
+    .tribo-ink-foot button { padding:7px 14px; border-radius:8px; border:1px solid rgba(255,255,255,.16); background:#1f2937; color:#fff; cursor:pointer; font-size:13px; font-weight:600; }
+    .tribo-ink-foot button.primary { background:#e67e22; border-color:#e67e22; }
+  </style>
   <!-- Lacking browser support -->
   <script type="module" src="./browser-not-supported.js"></script>
   <title>Tribo Inkscape</title>
 </head>
 
 <body style="margin:0">
-  <!-- svgedit container can be positionned anywhere in the DOM
-       but it must have a width and a height -->
-  <!--
-  <h1>SVGEdit</h1>
-  <div id="container" style="width:100%;height:550px"></div>
-  <h1>End</h1>
-  -->
   <div id="container" style="width:100%;height:100vh"></div>
+  <div id="triboInkModal" class="tribo-ink-modal" hidden>
+    <div class="tribo-ink-box" role="dialog" aria-modal="true">
+      <div class="tribo-ink-head">
+        <span id="triboInkTitle">Salvar no Workspace</span>
+        <button type="button" id="triboInkClose" style="border:0;background:transparent;color:#94a3b8;cursor:pointer;font-size:16px;">✕</button>
+      </div>
+      <div id="triboInkCrumbs" class="tribo-ink-crumbs"></div>
+      <div id="triboInkList" class="tribo-ink-list"></div>
+      <div class="tribo-ink-foot">
+        <input id="triboInkName" type="text" value="desenho.svg" placeholder="Nome do arquivo...">
+        <button type="button" id="triboInkCancel">Cancelar</button>
+        <button type="button" id="triboInkSave" class="primary">Salvar no Workspace</button>
+      </div>
+    </div>
+  </div>
 </body>
-<!-- If you do not wish to add extensions by URL, you can add calls
-      within the following file to svgEditor.setConfig -->
 <script type="module">
   import Editor from './Editor.js'
-  /* for available options see the file `docs/tutorials/ConfigOptions.md */
+
+  const API_ORIGIN = (location.hostname === '127.0.0.1' && location.port === '8001') ? 'http://127.0.0.1:8000' : location.origin;
+  const SACI_BASE = `${API_ORIGIN}/api/apps/service-workspace.files`;
+
+  const modal = document.getElementById('triboInkModal');
+  const crumbsEl = document.getElementById('triboInkCrumbs');
+  const listEl = document.getElementById('triboInkList');
+  const nameInput = document.getElementById('triboInkName');
+  const saveBtn = document.getElementById('triboInkSave');
+  const titleEl = document.getElementById('triboInkTitle');
+  let currentPath = 'Pictures';
+  let pendingB64 = '';
+
+  async function loadFolder(path) {
+    currentPath = String(path || '').replace(/^\/+|\/+$/g, '');
+    const parts = currentPath ? currentPath.split('/') : [];
+    const cHtml = [`<button type="button" data-p="">Workspace</button>`];
+    let acc = '';
+    for (const p of parts) {
+      acc = acc ? `${acc}/${p}` : p;
+      cHtml.push('<span>/</span>', `<button type="button" data-p="${acc}">${p}</button>`);
+    }
+    crumbsEl.innerHTML = cHtml.join('');
+    crumbsEl.querySelectorAll('button').forEach(b => { b.onclick = () => loadFolder(b.dataset.p); });
+    listEl.innerHTML = '<div style="padding:12px;color:#94a3b8;font-size:12px;">Carregando…</div>';
+    try {
+      const r = await fetch(`${SACI_BASE}/pastas?` + new URLSearchParams({ path: currentPath }), { credentials: 'include', cache: 'no-store' });
+      const rows = r.ok ? await r.json() : [];
+      const dirs = (Array.isArray(rows) ? rows : []).filter(x => x.type === 'dir').sort((a, b) => a.name.localeCompare(b.name));
+      listEl.innerHTML = dirs.length ? '' : '<div style="padding:12px;color:#94a3b8;font-size:12px;">Nenhuma subpasta aqui. Clique em Salvar para gravar nesta pasta.</div>';
+      for (const d of dirs) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'tribo-ink-row';
+        b.textContent = `📁 ${d.name}`;
+        b.onclick = () => loadFolder(d.path);
+        listEl.appendChild(b);
+      }
+    } catch {
+      listEl.innerHTML = '<div style="padding:12px;color:#f87171;font-size:12px;">Workspace indisponível.</div>';
+    }
+  }
+
+  function openWorkspaceSave(suggestedName, base64Data, label) {
+    pendingB64 = base64Data;
+    titleEl.textContent = label || 'Salvar no Workspace';
+    nameInput.value = suggestedName || 'desenho.svg';
+    modal.hidden = false;
+    loadFolder(currentPath || 'Pictures');
+    setTimeout(() => nameInput.focus(), 30);
+  }
+
+  document.getElementById('triboInkClose').onclick = () => { modal.hidden = true; };
+  document.getElementById('triboInkCancel').onclick = () => { modal.hidden = true; };
+  saveBtn.onclick = async () => {
+    const fname = (nameInput.value || '').trim();
+    if (!fname || !pendingB64) return;
+    saveBtn.disabled = true;
+    try {
+      const r = await fetch(`${SACI_BASE}/binario`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: currentPath, name: fname, content_b64: pendingB64 })
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      modal.hidden = true;
+    } catch (err) {
+      alert('Erro ao salvar no Workspace: ' + err.message);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  };
+
+  // Bloqueia window.open (usado pelo SVG-Edit no Exportar) e redireciona para o modal de Workspace
+  window.open = function (url) {
+    if (typeof url === 'string' && url.startsWith('data:')) {
+      const m = /^data:image\/([a-z0-9+.-]+);base64,(.+)$/i.exec(url);
+      if (m) {
+        const ext = m[1].includes('svg') ? 'svg' : m[1].replace('jpeg', 'jpg');
+        openWorkspaceSave(`exportacao.${ext}`, m[2], 'Exportar imagem para o Workspace');
+        return null;
+      }
+    }
+    return null;
+  };
+
+  function utf8ToB64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
   const svgEditor = new Editor(document.getElementById('container'))
   svgEditor.setConfig({
     allowInitialUserOverride: true,
     extensions: [],
     noDefaultExtensions: false,
-    userExtensions: [/* { pathName: '/packages/react-test/dist/react-test.js' } */]
+    userExtensions: []
   })
   svgEditor.init()
-  if (typeof XDOMAIN !== 'undefined' && XDOMAIN) {
-    svgEditor.setConfig({
-      canvasName: 'xdomain', // Namespace this
-      allowedOrigins: ['*']
-    })
-    console.info('xdomain config activated')
-  }
+
+  // Conecta Salvar (SVG) e Exportar (PNG/JPEG/WebP) direto ao modal de Workspace do Saci
+  setTimeout(() => {
+    if (svgEditor.svgCanvas && typeof svgEditor.svgCanvas.setCustomHandlers === 'function') {
+      svgEditor.svgCanvas.setCustomHandlers({
+        save(_win, svgData) {
+          openWorkspaceSave('desenho.svg', utf8ToB64(String(svgData || '')), 'Salvar SVG no Workspace');
+        },
+        pngsave(_win, info) {
+          const dataUrl = typeof info === 'string' ? info : (info?.datauri || info?.dataurl || '');
+          const m = /^data:image\/([a-z0-9+.-]+);base64,(.+)$/i.exec(dataUrl);
+          if (m) {
+            const ext = m[1].replace('jpeg', 'jpg');
+            openWorkspaceSave(`exportacao.${ext}`, m[2], 'Exportar imagem para o Workspace');
+          }
+        }
+      });
+    }
+  }, 600);
 </script>
 
 </html>
